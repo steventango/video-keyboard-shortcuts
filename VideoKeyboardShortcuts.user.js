@@ -3,7 +3,7 @@
 // @namespace    https://github.com/steventango/video-keyboard-shortcuts
 // @author       Steven Tang
 // @description  Video Keyboard Shortcuts for any HTML video element.
-// @version      1.12.0
+// @version      1.13.0
 // @updateURL    https://github.com/steventango/video-keyboard-shortcuts/raw/master/VideoKeyboardShortcuts.user.js
 // @downloadURL  https://github.com/steventango/video-keyboard-shortcuts/raw/master/VideoKeyboardShortcuts.user.js
 // @match        https://www.youtube.com/*
@@ -18,6 +18,10 @@
 // @match        https://ualberta.yuja.com/*
 // @match        https://www.instagram.com/*
 // @match        https://twitter.com/*
+// @match        https://*.twitter.com/*
+// @match        https://x.com/*
+// @match        https://*.x.com/*
+// @grant        none
 // ==/UserScript==
 
 const VideoKeyboardShortcuts = {
@@ -26,10 +30,75 @@ const VideoKeyboardShortcuts = {
     pip_state: false,
     pip_interval: null,
     keys: new Set(),
+    lockedPlaybackRate: null,
+    origPlaybackRateDescriptor: null,
+    playbackRateObserver: null,
     init() {
         if (!VideoKeyboardShortcuts.initated) {
             document.addEventListener('keydown', VideoKeyboardShortcuts.keydown);
             VideoKeyboardShortcuts.initated = true;
+        }
+    },
+    isX() {
+        return /(^|\.)(x|twitter)\.com$/i.test(location.hostname);
+    },
+    applyLockedPlaybackRate() {
+        const rate = VideoKeyboardShortcuts.lockedPlaybackRate;
+        const d = VideoKeyboardShortcuts.origPlaybackRateDescriptor;
+        if (rate == null || !d) {
+            return;
+        }
+        document.querySelectorAll('video').forEach(v => {
+            v.defaultPlaybackRate = rate;
+            d.set.call(v, rate);
+        });
+    },
+    lockPlaybackRate(rate) {
+        if (!VideoKeyboardShortcuts.isX()) {
+            return;
+        }
+        const proto = HTMLMediaElement.prototype;
+        if (!VideoKeyboardShortcuts.origPlaybackRateDescriptor) {
+            VideoKeyboardShortcuts.origPlaybackRateDescriptor = Object.getOwnPropertyDescriptor(proto, 'playbackRate');
+        }
+        const d = VideoKeyboardShortcuts.origPlaybackRateDescriptor;
+        VideoKeyboardShortcuts.lockedPlaybackRate = rate;
+        Object.defineProperty(proto, 'playbackRate', {
+            configurable: true,
+            get() {
+                return d.get.call(this);
+            },
+            set() {
+                d.set.call(this, VideoKeyboardShortcuts.lockedPlaybackRate);
+            }
+        });
+        VideoKeyboardShortcuts.applyLockedPlaybackRate();
+        if (!VideoKeyboardShortcuts.playbackRateObserver) {
+            VideoKeyboardShortcuts.playbackRateObserver = new MutationObserver(mutations => {
+                const rate = VideoKeyboardShortcuts.lockedPlaybackRate;
+                const d = VideoKeyboardShortcuts.origPlaybackRateDescriptor;
+                if (rate == null || !d) {
+                    return;
+                }
+                for (const mutation of mutations) {
+                    for (const node of mutation.addedNodes) {
+                        const videos = [];
+                        if (node.nodeName === 'VIDEO') {
+                            videos.push(node);
+                        } else if (node.querySelectorAll) {
+                            videos.push(...node.querySelectorAll('video'));
+                        }
+                        for (const v of videos) {
+                            v.defaultPlaybackRate = rate;
+                            d.set.call(v, rate);
+                        }
+                    }
+                }
+            });
+            VideoKeyboardShortcuts.playbackRateObserver.observe(document.documentElement, {
+                childList: true,
+                subtree: true
+            });
         }
     },
     getElements() {
@@ -121,9 +190,14 @@ const VideoKeyboardShortcuts = {
                 case '.':
                     if (event.shiftKey && (event.metaKey || event.ctrlKey)) {
                         const velocity = prompt('Video Playback Rate:') || 1;
-                        VideoKeyboardShortcuts.elements.map(element => {
-                            element.playbackRate = Math.min(16, Math.max(0.0625, velocity));
-                        });
+                        const rate = Math.min(16, Math.max(0.0625, velocity));
+                        if (VideoKeyboardShortcuts.isX()) {
+                            VideoKeyboardShortcuts.lockPlaybackRate(rate);
+                        } else {
+                            VideoKeyboardShortcuts.elements.map(element => {
+                                element.playbackRate = rate;
+                            });
+                        }
                     }
                     break;
                 case 't':
